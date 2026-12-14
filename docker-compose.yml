@@ -1,0 +1,18 @@
+services:
+  gitfs:
+    build: .
+    image: gitfs:latest
+    container_name: gitfs
+    restart: unless-stopped
+    environment:
+      GITFS_GIT_URL: "https://github.com/your-org/your-repo.git"
+      GITFS_GIT_BRANCH: "main"
+      # token 从宿主机环境变量或 .env 文件读取，避免写死在 compose 里
+      GITFS_GIT_TOKEN: "${GIT_TOKEN}"
+      GITFS_SYNC_MODE: "one-way"      # one-way | two-way
+      GITFS_SYNC_INTERVAL: "60"
+      GITFS_LOCAL_PATH: "/data"
+      RUST_LOG: "info"
+    volumes:
+      # 冒号左边是 mac 上的本地磁盘目录，右边是容器内路径
+      - ./data:/data

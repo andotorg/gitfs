@@ -1,0 +1,6 @@
+/target
+/.toolchain
+/data
+*.log
+gitfs.toml
+.env

@@ -1,0 +1,26 @@
+[git]
+# HTTPS 仓库地址；也可以写成 https://TOKEN@github.com/org/repo.git
+url = "https://github.com/your-org/your-repo.git"
+# 自定义分支
+branch = "main"
+# Personal Access Token（HTTPS 方式同步必填）
+token = "your-personal-access-token"
+
+[local]
+# 同步到本地磁盘的目录
+path = "/Users/you/gitfs/repo"
+# 可选：在 mac 上映射成一个固定的“文件地址”（软链接）
+link_path = "/Users/you/gitfs"
+
+[sync]
+# one-way（默认）：只把远端最新内容拉到本地，本地改动会被覆盖
+# two-way：本地改动自动提交并推送，远端改动自动拉回
+mode = "one-way"
+# 轮询间隔（秒）
+interval_secs = 60
+author_name = "gitfs"
+author_email = "gitfs@localhost"
+commit_message = "gitfs: auto sync"
+
+[log]
+level = "info"

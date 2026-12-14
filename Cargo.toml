@@ -1,0 +1,29 @@
+[package]
+name = "gitfs"
+version = "0.1.0"
+edition = "2021"
+description = "A lightweight Git-backed filesystem sync daemon (Docker / macOS / Linux)"
+license = "MIT"
+
+[dependencies]
+# 自带 libgit2 与 OpenSSL，避免依赖宿主机 git，方便 Docker 部署
+git2 = { version = "0.19", default-features = false, features = [
+    "https",
+    "ssh",
+    "vendored-libgit2",
+    "vendored-openssl",
+] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ctrlc = "3"
+dirs = "5"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

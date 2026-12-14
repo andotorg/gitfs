@@ -1,0 +1,17 @@
+[Unit]
+Description=gitfs - Git backed filesystem sync daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gitfs
+Group=gitfs
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/gitfs run --config /etc/gitfs/config.toml
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target
