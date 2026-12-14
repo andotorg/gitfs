@@ -3,10 +3,11 @@
 use anyhow::{anyhow, Context, Result};
 use git2::{
     build::{CheckoutBuilder, RepoBuilder},
-    AutotagOption, Commit, Cred, FetchOptions, IndexAddOption, Oid, PushOptions, RemoteCallbacks,
-    Repository, ResetType, Signature, StatusOptions,
+    AutotagOption, Commit, Cred, FetchOptions, IndexAddOption, Oid, ProxyOptions, PushOptions,
+    RemoteCallbacks, Repository, ResetType, Signature, StatusOptions,
 };
-use std::path::Path;
+use std::{path::Path, thread, time::Duration};
+use tracing::warn;
 
 /// 构造认证回调：
 /// - HTTPS：优先使用 token 作为密码（用户名 x-access-token）
@@ -32,11 +33,70 @@ pub fn callbacks<'a>(token: Option<&'a str>) -> RemoteCallbacks<'a> {
     cb
 }
 
-fn fetch_options(token: Option<&str>) -> FetchOptions<'_> {
+/// proxy = None -> 自动检测（环境变量 / git 配置）
+/// proxy = none/off/direct -> 强制禁用代理
+/// proxy = 其他 -> 作为代理 URL
+fn proxy_options(proxy: Option<&str>) -> ProxyOptions<'static> {
+    let mut opts = ProxyOptions::new();
+    match proxy {
+        None => {
+            opts.auto();
+        }
+        Some(v)
+            if matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "none" | "off" | "direct" | "disabled" | ""
+            ) => {}
+        Some(url) => {
+            opts.url(url);
+        }
+    }
+    opts
+}
+
+fn fetch_options<'a>(token: Option<&'a str>, proxy: Option<&'a str>) -> FetchOptions<'a> {
     let mut opts = FetchOptions::new();
     opts.remote_callbacks(callbacks(token));
     opts.download_tags(AutotagOption::None);
+    opts.proxy_options(proxy_options(proxy));
     opts
+}
+
+fn push_options<'a>(token: Option<&'a str>, proxy: Option<&'a str>) -> PushOptions<'a> {
+    let mut opts = PushOptions::new();
+    opts.remote_callbacks(callbacks(token));
+    opts.proxy_options(proxy_options(proxy));
+    opts
+}
+
+/// 网络操作重试：失败后按 1s / 2s / 4s 退避重试
+pub fn with_retry<T>(
+    label: &str,
+    attempts: usize,
+    mut op: impl FnMut(usize) -> Result<T>,
+) -> Result<T> {
+    let mut last_error = None;
+    for i in 0..attempts {
+        match op(i) {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                if i + 1 < attempts {
+                    let delay = Duration::from_secs(1u64 << i);
+                    warn!(
+                        "{} 失败，{}s 后重试（第 {}/{} 次）: {:#}",
+                        label,
+                        delay.as_secs(),
+                        i + 2,
+                        attempts,
+                        err
+                    );
+                    thread::sleep(delay);
+                }
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("{} 失败", label)))
 }
 
 /// 打开已有仓库，或 clone 一个新仓库
@@ -45,6 +105,7 @@ pub fn open_or_clone(
     path: &Path,
     branch: &str,
     token: Option<&str>,
+    proxy: Option<&str>,
 ) -> Result<Repository> {
     if path.join(".git").exists() {
         return Repository::open(path)
@@ -67,23 +128,37 @@ pub fn open_or_clone(
 
     let mut builder = RepoBuilder::new();
     builder.branch(branch);
-    builder.fetch_options(fetch_options(token));
-    let repo = builder
-        .clone(url, path)
-        .with_context(|| format!("clone {} 到 {} 失败（请检查地址/分支/token）", url, path.display()))?;
+    builder.fetch_options(fetch_options(token, proxy));
+    let repo = builder.clone(url, path).with_context(|| {
+        format!(
+            "clone {} 到 {} 失败（请检查地址/分支/token/网络连接）",
+            url,
+            path.display()
+        )
+    })?;
     Ok(repo)
 }
 
 /// 拉取指定分支，并更新 refs/remotes/origin/<branch>
-pub fn fetch(repo: &Repository, branch: &str, token: Option<&str>) -> Result<()> {
+pub fn fetch(
+    repo: &Repository,
+    branch: &str,
+    token: Option<&str>,
+    proxy: Option<&str>,
+) -> Result<()> {
     let mut remote = repo
         .find_remote("origin")
         .context("本地仓库没有 origin 远端")?;
     let refspec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", branch);
-    let mut opts = fetch_options(token);
+    let mut opts = fetch_options(token, proxy);
     remote
         .fetch(&[refspec.as_str()], Some(&mut opts), None)
-        .with_context(|| format!("拉取分支 {} 失败（请检查 token 权限或分支是否存在）", branch))?;
+        .with_context(|| {
+            format!(
+                "拉取分支 {} 失败（请检查 token 权限、分支是否存在或网络连接）",
+                branch
+            )
+        })?;
     Ok(())
 }
 
@@ -149,13 +224,17 @@ pub fn commit_all(
 }
 
 /// 推送本地分支到远端同名分支
-pub fn push(repo: &Repository, branch: &str, token: Option<&str>) -> Result<()> {
+pub fn push(
+    repo: &Repository,
+    branch: &str,
+    token: Option<&str>,
+    proxy: Option<&str>,
+) -> Result<()> {
     let mut remote = repo
         .find_remote("origin")
         .context("本地仓库没有 origin 远端")?;
     let refspec = format!("refs/heads/{0}:refs/heads/{0}", branch);
-    let mut opts = PushOptions::new();
-    opts.remote_callbacks(callbacks(token));
+    let mut opts = push_options(token, proxy);
     remote
         .push(&[refspec.as_str()], Some(&mut opts))
         .with_context(|| format!("推送分支 {} 失败", branch))?;

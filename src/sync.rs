@@ -23,20 +23,40 @@ pub struct SyncReport {
     pub message: String,
 }
 
+/// 自动代理模式下，网络操作失败后尝试禁用代理直连（应对失效的环境代理）
+fn proxy_for_attempt<'a>(proxy: Option<&'a str>, attempt: usize) -> Option<&'a str> {
+    if proxy.is_none() && attempt > 0 {
+        Some("none")
+    } else {
+        proxy
+    }
+}
+
 /// 执行一次同步
 pub fn sync_once(cfg: &Config) -> Result<SyncReport> {
     let branch = cfg.git.branch.as_str();
     let token = cfg.git.token.as_deref();
+    let proxy = cfg.git.proxy.as_deref();
     let path = cfg.local.path.as_path();
 
-    let repo = g::open_or_clone(&cfg.git.url, path, branch, token)?;
+    let repo = g::with_retry("clone/打开仓库", 3, |attempt| {
+        g::open_or_clone(
+            &cfg.git.url,
+            path,
+            branch,
+            token,
+            proxy_for_attempt(proxy, attempt),
+        )
+    })?;
 
     // mac 上把本地目录映射成一个更友好的“文件地址”
     if let Some(link) = &cfg.local.link_path {
         ensure_symlink(path, link)?;
     }
 
-    g::fetch(&repo, branch, token)?;
+    g::with_retry("拉取远端", 3, |attempt| {
+        g::fetch(&repo, branch, token, proxy_for_attempt(proxy, attempt))
+    })?;
 
     match cfg.sync.mode {
         SyncMode::OneWay => sync_one_way(&repo, cfg),
@@ -70,6 +90,7 @@ fn sync_one_way(repo: &Repository, cfg: &Config) -> Result<SyncReport> {
 fn sync_two_way(repo: &Repository, cfg: &Config) -> Result<SyncReport> {
     let branch = cfg.git.branch.as_str();
     let token = cfg.git.token.as_deref();
+    let proxy = cfg.git.proxy.as_deref();
 
     // 1. 把本地改动提交为一个 commit
     let committed = g::commit_all(
@@ -87,18 +108,28 @@ fn sync_two_way(repo: &Repository, cfg: &Config) -> Result<SyncReport> {
     if committed.is_some() || ahead > 0 {
         let mut pushed = false;
 
-        if g::push(repo, branch, token).is_ok() {
+        if g::with_retry("推送", 3, |attempt| {
+            g::push(repo, branch, token, proxy_for_attempt(proxy, attempt))
+        })
+        .is_ok()
+        {
             pushed = true;
         } else {
             // 远端可能在 fetch 之后又被更新：重新拉取，确认服务器是否已接受我们的提交
             warn!("推送被拒绝，重新拉取远端后重试");
-            g::fetch(repo, branch, token)?;
+            g::with_retry("拉取远端", 3, |attempt| {
+                g::fetch(repo, branch, token, proxy_for_attempt(proxy, attempt))
+            })?;
             let new_remote = g::remote_head_oid(repo, branch)?;
 
             if repo.graph_descendant_of(new_remote, local)? || g::remote_contains(repo, branch, local)? {
                 // 服务端实际已接受（例如网络抖动导致的假失败）
                 pushed = true;
-            } else if g::push(repo, branch, token).is_ok() {
+            } else if g::with_retry("推送（重试）", 2, |attempt| {
+                g::push(repo, branch, token, proxy_for_attempt(proxy, attempt))
+            })
+            .is_ok()
+            {
                 pushed = true;
             }
         }
@@ -111,7 +142,9 @@ fn sync_two_way(repo: &Repository, cfg: &Config) -> Result<SyncReport> {
         }
 
         // 3. 推送成功后，把工作区对齐到远端最新状态
-        g::fetch(repo, branch, token)?;
+        g::with_retry("拉取远端", 3, |attempt| {
+            g::fetch(repo, branch, token, proxy_for_attempt(proxy, attempt))
+        })?;
         let tip = g::reset_to_remote(repo, branch)?;
         return Ok(SyncReport {
             message: format!("本地改动已推送，工作区同步至 {}", &tip.to_string()[..8]),
@@ -206,6 +239,10 @@ pub fn status(cfg: &Config) -> Result<()> {
     println!("  远端        : {}", sanitize_url(&cfg.git.url));
     println!("  分支        : {}", cfg.git.branch);
     println!("  Token       : {}", mask(&cfg.git.token));
+    println!(
+        "  代理        : {}",
+        cfg.git.proxy.as_deref().unwrap_or("auto（继承环境，失败时自动尝试直连）")
+    );
     println!("  本地目录    : {}", cfg.local.path.display());
     if let Some(link) = &cfg.local.link_path {
         println!("  映射地址    : {}", link.display());
@@ -219,7 +256,13 @@ pub fn status(cfg: &Config) -> Result<()> {
     }
 
     let repo = Repository::open(&cfg.local.path)?;
-    let head = repo.head()?;
+    let head = match repo.head() {
+        Ok(head) => head,
+        Err(_) => {
+            println!("  仓库状态    : 未完成首次 clone，下次同步会自动补齐");
+            return Ok(());
+        }
+    };
     let commit = head.peel_to_commit()?;
     println!("  仓库状态    : 已初始化");
     println!("  当前分支    : {}", head.shorthand().unwrap_or("(detached)"));

@@ -274,6 +274,7 @@ dependencies = [
  "ctrlc",
  "dirs",
  "git2",
+ "libc",
  "serde",
  "toml",
  "tracing",

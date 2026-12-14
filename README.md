@@ -9,7 +9,41 @@
 - Docker 一键部署、macOS launchd / Linux systemd 开机自启
 - macOS 上可把同步目录映射成固定的“文件地址”（软链接）
 
-## 快速开始
+## 一键安装
+
+clone 仓库后，一条命令完成依赖检查、构建、安装、生成配置和开机自启：
+
+```bash
+cd gitfs
+./install.sh
+```
+
+Docker 部署同样只需一条命令：
+
+```bash
+./install.sh --docker
+```
+
+`install.sh` 会：
+
+1. 自动检测 macOS / Linux，缺少 Rust 时自动安装到项目内 `.toolchain/`（使用 USTC 镜像加速）
+2. 构建 `target/release/gitfs`
+3. 安装二进制到 `/usr/local/bin/gitfs`（可用 `--prefix` 修改）
+4. 注册 macOS launchd / Linux systemd 开机自启，并生成默认配置模板
+
+常用选项：
+
+```bash
+./install.sh --no-service                    # 只安装，不注册开机自启
+./install.sh --skip-build                    # 用已有 release 二进制，跳过构建
+./install.sh --prefix ~/.local/bin           # 改安装目录
+./install.sh --config ~/my-gitfs.toml        # 改配置文件路径
+./install.sh --help                          # 查看全部选项
+```
+
+安装完成后，编辑配置填写真实的 `git.url` 和 `token` 即可开始同步。
+
+## 手动安装
 
 ### 1. 编译
 
@@ -34,6 +68,7 @@ vim gitfs.toml
 url = "https://github.com/your-org/your-repo.git"
 branch = "main"          # 自定义分支
 token = "ghp_xxx"
+# proxy = "none"         # 环境代理失效时强制直连
 
 [local]
 path = "/Users/you/gitfs/repo"
@@ -51,6 +86,7 @@ interval_secs = 60
 | `GITFS_GIT_URL` | Git 仓库地址 |
 | `GITFS_GIT_BRANCH` | 分支，默认 `main` |
 | `GITFS_GIT_TOKEN` / `GIT_TOKEN` | HTTPS Token |
+| `GITFS_GIT_PROXY` | 代理：`auto`（默认）、`none` 强制直连，或代理 URL |
 | `GITFS_LOCAL_PATH` | 本地目录 |
 | `GITFS_LOCAL_LINK` | 本地软链接地址（可选） |
 | `GITFS_SYNC_MODE` | `one-way`（默认）或 `two-way` |
@@ -73,9 +109,36 @@ gitfs once \
 
 ```bash
 gitfs once          # 只同步一次
-gitfs run           # 常驻守护进程
-gitfs status        # 查看配置与仓库状态
+gitfs run           # 前台常驻运行
+gitfs run -d        # 后台守护运行（推荐）
+gitfs stop          # 停止后台进程
+gitfs status        # 查看配置、仓库与后台进程状态
+gitfs logs          # 显示日志文件路径
 ```
+
+### 后台运行与日志
+
+`gitfs run -d`（或 `gitfs run --daemon`）会脱离终端在后台运行，并写入：
+
+| 文件 | 默认路径 |
+| --- | --- |
+| 日志 | `~/.local/log/gitfs/gitfs.log` |
+| PID | `~/.local/log/gitfs/gitfs.pid` |
+
+可通过 `--log-dir DIR` 或环境变量 `GITFS_LOG_DIR` 修改目录：
+
+```bash
+gitfs run -d --log-dir ~/my-logs/gitfs
+tail -f ~/my-logs/gitfs/gitfs.log
+gitfs status --log-dir ~/my-logs/gitfs
+gitfs stop --log-dir ~/my-logs/gitfs
+```
+
+开机自启方式下的日志位置：
+- macOS launchd：`~/.local/log/gitfs.err.log`（stdout 在 `gitfs.out.log`）
+- Linux systemd：`journalctl -u gitfs -f`
+- Docker：`docker compose logs -f gitfs`
+
 
 ## Docker 部署
 
@@ -148,6 +211,28 @@ journalctl -u gitfs -f
 
 Token 推荐使用最小权限的 Personal Access Token（需要仓库读写权限时开启 `repo` scope）。token 支持写在 `git.token`、环境变量，或 URL 中（`https://TOKEN@github.com/org/repo.git`），日志中会自动脱敏。
 
+## 故障排查
+
+### clone/fetch 报 `Broken pipe` 或 `error receiving data from socket`
+
+gitfs 默认自动读取 `HTTP_PROXY` / `HTTPS_PROXY` 等环境变量。如果环境里的代理无法访问目标仓库（例如代理返回 502），libgit2 会在 clone 过程中断线。
+
+处理方式（任选其一）：
+
+```bash
+# 1. 配置里强制直连
+#    gitfs.toml -> [git] -> proxy = "none"
+gitfs run --config gitfs.toml --proxy none
+
+# 2. 临时清掉代理环境变量启动
+env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy gitfs run
+
+# 3. 指定一个可用的代理
+gitfs run --proxy http://127.0.0.1:7890
+```
+
+gitfs 在自动代理模式下，首次网络操作失败后会按 1s / 2s / 4s 退避重试，并在后续重试中自动尝试禁用代理直连。已经部分 clone 的目录无需删除，下一次同步会自动补齐。
+
 ## 项目结构
 
 ```
@@ -159,6 +244,7 @@ gitfs/
 │   ├── git.rs          # git2 封装：clone/fetch/commit/push/reset
 │   └── sync.rs         # 单向/双向同步引擎、守护进程、状态输出
 ├── config.example.toml
+├── install.sh          # 一键安装（本地 / Docker）
 ├── Dockerfile
 ├── docker-compose.yml
 └── deploy/             # launchd / systemd 安装脚本

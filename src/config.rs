@@ -68,6 +68,7 @@ impl Config {
                 url: "https://github.com/your-org/your-repo.git".into(),
                 branch: "main".into(),
                 token: Some("your-personal-access-token".into()),
+                proxy: None,
             },
             local: LocalConfig {
                 path: PathBuf::from("/Users/you/gitfs/repo"),
@@ -115,6 +116,8 @@ pub struct GitConfig {
     pub branch: String,
     /// Personal Access Token。HTTPS 下通过 basic auth 传入；SSH 下忽略该项并使用 ssh-agent
     pub token: Option<String>,
+    /// 代理：未设置=自动检测（环境变量/git 配置）；none/off/direct=禁用代理；其他值作为代理 URL
+    pub proxy: Option<String>,
 }
 
 impl Default for GitConfig {
@@ -123,6 +126,7 @@ impl Default for GitConfig {
             url: String::new(),
             branch: "main".into(),
             token: None,
+            proxy: None,
         }
     }
 }
@@ -228,6 +232,10 @@ fn apply_env(cfg: &mut Config) {
         cfg.git.token = Some(v);
     } else if let Ok(v) = env::var("GIT_TOKEN") {
         cfg.git.token = Some(v);
+    }
+
+    if let Ok(v) = env::var("GITFS_GIT_PROXY") {
+        cfg.git.proxy = Some(v);
     }
 
     if let Ok(v) = env::var("GITFS_LOCAL_PATH") {

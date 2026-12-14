@@ -11,6 +11,8 @@ services:
       GITFS_GIT_TOKEN: "${GIT_TOKEN}"
       GITFS_SYNC_MODE: "one-way"      # one-way | two-way
       GITFS_SYNC_INTERVAL: "60"
+      # 容器内代理不可用时取消下一行注释，强制直连
+      # GITFS_GIT_PROXY: "none"
       GITFS_LOCAL_PATH: "/data"
       RUST_LOG: "info"
     volumes:

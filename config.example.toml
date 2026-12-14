@@ -5,6 +5,8 @@ url = "https://github.com/your-org/your-repo.git"
 branch = "main"
 # Personal Access Token（HTTPS 方式同步必填）
 token = "your-personal-access-token"
+# 代理：不设置=自动检测；"none"=强制直连（环境代理失效时使用）；也可填 http://127.0.0.1:7890
+# proxy = "none"
 
 [local]
 # 同步到本地磁盘的目录
